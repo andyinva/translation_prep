@@ -17,9 +17,11 @@
     "echoes_db: echoes.db built by scripture_motifs_v2's build_echoes.py (read only). Sections 10 to 13 use it and are left out when the file is not there. A relative path is taken from this folder.",
     "root_echo_min_uses: a root family needs this many uses in the range to be listed as a root echo.",
     "root_echoes: how many root echoes to list.",
+    "root_echo_max_family_uses: root families used more often than this in the whole Hebrew Bible (son and daughter, make) are not listed as root echoes. max_refs: references shown per English word in sections 10 and 11.",
     "hebrew_key_words: how many Hebrew key words to show for the book and for each chapter (also which chapter key words are followed in the root echoes).",
     "shared_phrases: how many shared phrases to list in all; shared_phrases_per_verse: at most this many per verse; shared_phrase_min_score: weaker phrases are left out (0 is chance, 6 is strong); shared_phrase_places: other places shown per phrase.",
-    "sound_play: how many sound play rows to list; sound_play_min_score: weaker rows are left out (1.0 is the same sound in the same verse)."
+    "sound_play: how many sound play rows to list; sound_play_min_score: weaker rows are left out (1.0 is the same sound in the same verse).",
+    "top_findings: rows per section on the Top findings page; top_findings_echoes: rows in each of its two hidden echo lists; top_echo_max_uses: only words used at most this often in the Hebrew Bible go on those lists (needs echoes.db)."
   ],
   "literal": [
     "YLT",
@@ -50,11 +52,16 @@
   "echoes_db": "../scripture_motifs_v2/data/echoes.db",
   "root_echo_min_uses": 3,
   "root_echoes": 30,
+  "root_echo_max_family_uses": 2000,
+  "max_refs": 12,
   "hebrew_key_words": 5,
   "shared_phrases": 120,
   "shared_phrases_per_verse": 2,
   "shared_phrase_min_score": 3.0,
   "shared_phrase_places": 6,
   "sound_play": 40,
-  "sound_play_min_score": 0.2
+  "sound_play_min_score": 0.2,
+  "top_findings": 5,
+  "top_findings_echoes": 10,
+  "top_echo_max_uses": 400
 }

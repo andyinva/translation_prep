@@ -76,7 +76,18 @@ only, and opens the database read-only.
     python3 evaluate.py --book Genesis --chapters 1-11
 
 This writes `output/<Book>_evaluation.html` with nine sections, and four
-more (10 to 13) when scripture_motifs_v2's `echoes.db` is found:
+more (10 to 13) when scripture_motifs_v2's `echoes.db` is found. It opens
+with a **Top findings** page: the best 5 rows of each section, every
+chapter's top key word, and two lists of up to 10 hidden echoes (those every
+translation loses and those some keep). Phrases confirmed by a cross-reference
+come first there, one per verse, with genealogies left out. The echo lists
+take only words used at
+most 400 times in the Hebrew Bible, since a reader notices a rare word
+coming back, sorted by how many chapters the echo spans and then by rarity.
+For Ruth they hold go'el and chayil (lost by everyone), and maidens,
+kindness (hesed), field, nakar, cling, wing and uncover (kept by some).
+This is the page to take into the translation workbench (the rarity counts
+need echoes.db; without it the section order is used).
 
 1. **Hidden echoes**: Hebrew or Greek words (Strong's numbers) used at least
    twice where the KJV varies its English, with the translations that keep
@@ -89,8 +100,16 @@ more (10 to 13) when scripture_motifs_v2's `echoes.db` is found:
    4:4; LIT YLT), H8199 judge ("the judges ruled", 1:1; RV+ ACV JPS LIT
    WEB+), H3671 wing (2:12, 3:9; ROT SLT) and H1692 cling. A note from
    `strongs_notes` in the settings marks a number that may stand for two
-   Hebrew words (H6030 answer / Ruth 1:21 "testified against"). The list is
-   also written as `output/<Book>_echoes.json` for other tools.
+   Hebrew words (H6030 answer / Ruth 1:21 "testified against"). The echoes
+   every translation loses come first, in a table of their own, since no
+   translation shows the reader the link: chayil, Boaz's "wealth" (2:1),
+   the "virtuous" woman (3:11) and "do worthily" (4:11). The list is also
+   written as `output/<Book>_echoes.json` for other tools. Numbers (six /
+   sixteen, seven / seventeenth) are left out, an English word that starts
+   with another counts as the same word (gold / golden, reap / reapers),
+   lie, lay and lain are one verb, and a verb doubled for emphasis in one
+   verse ("let fall ... of purpose", 2:16) is one Hebrew idiom, not an echo
+   (this last needs echoes.db, which holds the Hebrew morphology).
 2. **False echoes**: one KJV word for two or more different Hebrew or
    Greek words, so a KJV reader thinks they are the same word. In Ruth,
    "kinsman" is moda' (H4129, from "know") in 2:1 and go'el (H1350) from
@@ -112,8 +131,10 @@ more (10 to 13) when scripture_motifs_v2's `echoes.db` is found:
    **sense changes** (words added, dropped or restructured: Surely] Nay but,
    ears] among the ears) and **vocabulary updates** (one word swapped for
    one other word, everything else the same: corn] grain, tarry] wait),
-   which are listed closed. The split is a word count, so "floor] threshing
-   floor" still counts as a sense change.
+   which are listed closed. A vocabulary update also covers the KJV word
+   kept with one word added ("floor] threshing floor") and an old
+   interjection replaced ("Go to] Come"); a change of small words ("ears]
+   among the ears") stays a sense change.
 5. **Where the literal translations break away**: readings shared by at
    least 3 literal translations and at most 1 readable one (the Greek and
    Latin translations may share them too), ranked by how often the same
@@ -158,7 +179,10 @@ more (10 to 13) when scripture_motifs_v2's `echoes.db` is found:
     and its nouns. Each chapter's key word (section 11) is also followed
     through the whole range: shuv "return" is used 15 times, from Ruth 1 to
     "a restorer of thy life" in 4:15, and only SLT keeps one word for it
-    ("turn back"). Names are left out.
+    ("turn back"). A family that only the Strong's derivations join (no BDB
+    root confirms it) is marked unconfirmed. Names are left out, and so are families used more than
+    2,000 times in the Hebrew Bible (son and daughter, make). Each English
+    word shows at most 12 references (`max_refs`).
 11. **Hebrew key words of each chapter**: the roots a chapter (and the
     book) uses far more often than the Hebrew Bible as a whole (Buber's
     *Leitwort*), with the count, the count expected and a log-likelihood
@@ -172,11 +196,17 @@ more (10 to 13) when scripture_motifs_v2's `echoes.db` is found:
     ends. Ruth 3:9 "spread therefore thy skirt" and Ezekiel 16:8 "I spread
     my skirt over thee" (and the cherubim's "wings"), Rachel and Leah in
     4:11 and Genesis 29 to 31, Perez and Tamar in 4:12, Genesis 38 and
-    1 Chronicles 2:4.
+    1 Chronicles 2:4. A pair of rare words is a loose match, so echoes.db
+    keeps one only when both words are names or the cross-references join
+    its places. Phrases are listed in verse order, the best 2 of each verse,
+    and those scoring under 3 are left out.
 13. **Sound play and name play**: candidates only, for a footnote: Mara and
     "dealt very bitterly" (1:20), nakar and nokriyah, "take knowledge of
     me, seeing I am a stranger" (2:10), Bethlehem ("house of bread") and
-    "bread" (1:2, 1:6).
+    "bread" (1:2, 1:6). Two words that meet more than once are one row
+    with all their places (uncover and feet, 3:4 and 3:7). For a name the
+    meaning counts more than the distance, so Bethlehem and bread four
+    verses apart score 0.71.
 
 Sections 10 to 13 read `../scripture_motifs_v2/data/echoes.db` (built
 there with `python build_echoes.py`; its tables are described in that
@@ -190,9 +220,11 @@ edit: `literal` (YLT SLT LIT ROT JPS), `greek` (BST), `latin` (DRC CPD),
 `greek_latin_min`, `greek_latin_max_others`, `key_word_min_count`,
 `key_words`, `strongs_notes`, `strongs_lexicon`,
 `kept_echo_min_splitters`, and for sections 10 to 13 `echoes_db`,
-`root_echo_min_uses`, `root_echoes`, `hebrew_key_words`, `shared_phrases`,
+`root_echo_min_uses`, `root_echoes`, `root_echo_max_family_uses`, `max_refs`, `hebrew_key_words`, `shared_phrases`,
 `shared_phrases_per_verse`, `shared_phrase_min_score`,
-`shared_phrase_places`, `sound_play` and `sound_play_min_score`. Every other translation with text in the book counts as
+`shared_phrase_places`, `sound_play`, `sound_play_min_score`, and for the
+Top findings page `top_findings`, `top_findings_echoes` and
+`top_echo_max_uses`. Every other translation with text in the book counts as
 readable. Options: `--level 2` counts grammar changes too,
 `--groups other.json`, `--db other.db`, `--out file.html`. The report reads
 translation_prep.db and, for which translations have text and for Strong's

@@ -42,6 +42,7 @@ import argparse
 import csv
 import html
 import json
+import math
 import re
 import sqlite3
 import sys
@@ -83,6 +84,8 @@ DEFAULT_SETTINGS = {
     "echoes_db": "../scripture_motifs_v2/data/echoes.db",
     "root_echo_min_uses": 3,
     "root_echoes": 30,
+    "root_echo_max_family_uses": 2000,
+    "max_refs": 12,
     "hebrew_key_words": 5,
     "shared_phrases": 120,
     "shared_phrases_per_verse": 2,
@@ -90,6 +93,9 @@ DEFAULT_SETTINGS = {
     "shared_phrase_places": 6,
     "sound_play": 40,
     "sound_play_min_score": 0.2,
+    "top_findings": 5,
+    "top_findings_echoes": 10,
+    "top_echo_max_uses": 400,
 }
 
 # Punctuation at the end of a KJV word that closes a phrase. A reading that
@@ -119,6 +125,34 @@ STYLE_WORDS = {"why", "how", "when", "where", "then", "now", "surely", "also",
                "even", "very", "again", "therefore", "wherefore", "behold", "lo",
                "yea", "indeed", "only", "all", "every", "not", "none"}
 
+# Numbers are not echoes: "six" and "sixteen" are different numbers, and
+# the KJV is right to use different words for them (section 1).
+NUMBER_WORDS = {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+                "ten", "eleven", "twelve", "twenty", "thirty", "forty", "fifty", "sixty",
+                "seventy", "eighty", "ninety", "hundred", "thousand", "first", "second",
+                "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+                "eleventh", "twelfth", "score", "twain", "both", "once", "twice", "thrice"}
+
+# Stems of numbers whose -teen and -ty forms are spelled differently
+# (fifteen, thirtieth, eighteen).
+NUMBER_STEMS = {"fif", "thir", "eigh"}
+
+
+def _is_number(word):
+    """True for a number word: seven, seventeen, seventeenth, seventy,
+    sevenfold, hundreds."""
+    word = word.lower().strip(".,;:!?'")
+    if word in NUMBER_WORDS:
+        return True
+    return any(word.startswith(n) and word[len(n):] in ("teen", "teenth", "ty", "tieth", "fold", "s",
+                                                         "eenth", "een", "th")
+               for n in NUMBER_WORDS | NUMBER_STEMS if len(n) >= 3)
+
+
+# Old interjections that count as one word when deciding whether a reading
+# only updates the vocabulary ("Go to] Come", Genesis 11:3).
+OLD_INTERJECTIONS = {"go to": "goto"}
+
 # Old words that make a reading more old-fashioned than the KJV: the keys of
 # the build's ARCHAIC_WORDS (except the divine name forms) and a few more.
 OLD_WORDS = ({w for w in ARCHAIC_WORDS if w not in ("jehovah", "yhwh", "jhvh", "hashem")}
@@ -138,7 +172,10 @@ def _old_words(text):
 
 # Past forms the build's IRREGULAR_ROOTS does not have, used when renderings
 # are compared, so "drink" / "drunk" count as one word.
-EXTRA_ROOTS = {"drunk": "drink", "drunken": "drink", "goest": "go", "wentest": "go"}
+EXTRA_ROOTS = {"drunk": "drink", "drunken": "drink", "goest": "go", "wentest": "go",
+               # lie, lay, lain: the KJV's forms of lying down
+               "lay": "lie", "laid": "lie", "lain": "lie", "lieth": "lie", "lying": "lie",
+               "liest": "lie", "layest": "lie"}
 
 # How many artifact rows are shown open (section 7); the rest are closed.
 ARTIFACT_ROWS = 30
@@ -300,6 +337,45 @@ class EchoData:
         cur = self.conn.execute(sql, params)
         names = [d[0] for d in cur.description]
         return [dict(zip(names, row)) for row in cur]
+
+    def strongs_uses(self):
+        """{Strong's number: uses} over every book in the file (the whole
+        Hebrew Bible for a full build). Cached."""
+        if not hasattr(self, "_strongs_uses"):
+            self._strongs_uses = dict(self.conn.execute(
+                "SELECT strongs, COUNT(*) FROM root_uses GROUP BY strongs"))
+        return self._strongs_uses
+
+    def family_confidence(self, root_id):
+        """The confidences of a root family's members ({'high', 'medium'})."""
+        if not hasattr(self, "_confidence"):
+            self._confidence = defaultdict(set)
+            for rid, conf in self.conn.execute("SELECT root_id, confidence FROM roots"):
+                self._confidence[rid].add(conf)
+        return self._confidence.get(root_id, set())
+
+    def doubled_verbs(self, book_name):
+        """{(English chapter, verse, Strong's number)} where a verb is
+        doubled for emphasis: an infinitive absolute with the same verb in
+        the same verse ("let fall ... of purpose", Ruth 2:16, shalol
+        tashollu). Such a pair is one idiom, not an echo. Needs the morph
+        column of root_uses (schema 4); empty for older files."""
+        try:
+            rows = self.conn.execute(
+                "SELECT eng_chapter, eng_verse, strongs, morph FROM root_uses WHERE book_name = ?",
+                (book_name,)).fetchall()
+        except sqlite3.OperationalError:
+            return set()
+        seen = defaultdict(list)
+        for ch, vs, num, morph in rows:
+            seen[(ch, vs, num)].append(morph or "")
+
+        def infinitive_absolute(morph):
+            main = morph[1:].split("/")[-1] if morph[:1] in "HA" else morph.split("/")[-1]
+            return main.startswith("V") and len(main) >= 3 and main[2] == "a"
+
+        return {key for key, morphs in seen.items()
+                if len(morphs) >= 2 and any(infinitive_absolute(m) for m in morphs)}
 
     def has_book(self, book_name):
         return bool(self.conn.execute(
@@ -604,6 +680,7 @@ class Evaluation:
         self.readable = sorted(present - set(self.literal) - set(self.greek_latin))
         self.lexicon = Lexicon(settings.get("strongs_lexicon", ""))
         self.echo_db = EchoData(settings.get("echoes_db"))
+        self.top_rows = {}         # section id -> rows for the Top findings page
         self._other_books = {}     # (book name, chapter) -> Book, for section 12
 
     # ---------------------------------------------------------------- helpers
@@ -616,6 +693,11 @@ class Evaluation:
         head = "".join(f"<th>{h}</th>" for h in headers)
         body = "\n".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
         return f"<table class='{cls}'><thead><tr>{head}</tr></thead><tbody>\n{body}\n</tbody></table>"
+
+    def _top(self, section, key, line):
+        """Remember one row for the Top findings page: key sorts the rows
+        of a section (lowest first), line is the HTML shown."""
+        self.top_rows.setdefault(section, []).append((key, line))
 
     def _kept(self, verse, start, end):
         """Translations with no reading at the chosen level over any of the
@@ -660,11 +742,16 @@ class Evaluation:
                     f"<b>{_esc(g.shown())}</b> <span class='sig'>{len(g.codes)}:"
                     f" {_esc(self.book.sigla(g.codes))}</span>"
                     for g in groups[:3] if len(g.codes) >= 2 or g is main)
+                swap = self._is_word_swap(verse, main)
                 rows.append((verse.chapter, verse.verse, start, [
                     _esc(verse.ref), _esc(main.lemma), readings,
                     f"{len(kept)}/{verse.compared}",
-                    f"<span class='sig'>{_esc(self.book.sigla(kept)) or '(none)'}</span>"],
-                    self._is_word_swap(verse, main)))
+                    f"<span class='sig'>{_esc(self.book.sigla(kept)) or '(none)'}</span>"], swap))
+                if not swap:
+                    self._top("outvoted", (len(kept) / verse.compared, -len(main.codes)),
+                              f"{_esc(verse.ref)} {_esc(main.lemma)}] <b>{_esc(main.shown())}</b>"
+                              f" <span class='sub'>({len(main.codes)} translations; {len(kept)} of"
+                              f" {verse.compared} keep the KJV)</span>")
         rows.sort(key=lambda r: r[:3])
         sense = [r[3] for r in rows if not r[4]]
         vocabulary = [r[3] for r in rows if r[4]]
@@ -698,23 +785,40 @@ class Evaluation:
         return out
 
     def _is_word_swap(self, verse, group):
-        """True when the group's reading swaps one KJV content word for one
-        other content word and keeps every small word as it was ("corn] grain",
-        "Turn again] Go back", since particles go with their verb). Everything
-        else (words added or dropped, small words changed, om.) is a sense
-        change."""
+        """True when the group's reading only updates the KJV's vocabulary,
+        keeping every small word as it was:
+
+        * one content word for another ("corn] grain", "Turn again] Go
+          back", since particles go with their verb);
+        * the KJV word kept with one content word added to name it in
+          modern terms ("floor] threshing floor");
+        * an old interjection replaced ("Go to] Come").
+
+        Everything else (words dropped, small words added or changed, as in
+        "ears] among the ears", or om.) is a sense change."""
         if not group.wording:
             return False
 
         def split(words):
-            words = [ARCHAIC_WORDS.get(w, w) for w in words]
+            text = " ".join(ARCHAIC_WORDS.get(w, w) for w in words)
+            # Old interjections are one word whatever their parts.
+            for phrase, joined in OLD_INTERJECTIONS.items():
+                text = re.sub(rf"\b{phrase}\b", joined, text)
+            words = text.split()
             content = [w for w in words if w not in FUNCTION_WORDS and w not in PARTICLES]
             small = sorted(w for w in words if w in FUNCTION_WORDS)
             return content, small
 
         kjv_content, kjv_small = split(verse.norms[group.start:group.end])
         new_content, new_small = split(re.findall(r"[a-z']+", group.wording.lower()))
-        return len(kjv_content) == 1 and len(new_content) == 1 and kjv_small == new_small
+        if kjv_small != new_small or not kjv_content:
+            return False
+        if len(kjv_content) == 1 and len(new_content) == 1:
+            return True
+        # "floor] threshing floor": every KJV word kept, one word added.
+        kept = [LevelClassifier._stem(w) for w in kjv_content]
+        new = [LevelClassifier._stem(w) for w in new_content]
+        return len(new) == len(kept) + 1 and not (Counter(kept) - Counter(new))
 
     # ------------------------------------------------- 3. literal breaks
 
@@ -860,9 +964,20 @@ class Evaluation:
         if not known:
             return None, 0, 0
         top_key = known.most_common(1)[0][0]
-        want = Counter(top_key)
-        top = sum(n for k, n in known.items() if not want - Counter(k))
+        top = sum(n for k, n in known.items() if Evaluation._covers(top_key, k))
         return top_key, top, sum(known.values())
+
+    @staticmethod
+    def _covers(top_key, key):
+        """True when key holds every word of top_key, a word counting as
+        held when one starts with the other (3 letters at least): six and
+        sixteen, gold and golden, reap and reapers are one word here, while
+        man and woman are not."""
+        for w in top_key:
+            if not any(x == w or (min(len(x), len(w)) >= 3 and (x.startswith(w) or w.startswith(x)))
+                       for x in key):
+                return False
+        return True
 
     def _keyword_data(self):
         """Renderings of every Strong's number used twice or more.
@@ -877,8 +992,13 @@ class Evaluation:
         if hasattr(self, "_kw_cache"):
             return self._kw_cache
         occurrences = defaultdict(list)     # Strong's number -> [(verse, tokens)]
+        # A verb doubled for emphasis ("let fall ... of purpose") is one
+        # Hebrew idiom; its two KJV words are not an echo (from echoes.db).
+        doubled = self.echo_db.doubled_verbs(self.book.name) if self.echo_db.found else set()
         for verse in self.book.verses:
             for num, tokens, _morph in verse.strongs:
+                if (verse.chapter, verse.verse, num) in doubled:
+                    continue
                 occurrences[num].append((verse, tokens))
 
         def is_name(found):
@@ -932,8 +1052,8 @@ class Evaluation:
         English, with the translations that keep one word throughout."""
         base = self.book.base
         rows = []
-        quiet = 0
         notes = self.s.get("strongs_notes", {})
+        self.echo_rows = []     # for the Top findings page
         self.echo_list = []     # for the JSON export (see export_echoes)
         for d in self._keyword_data():
             kjv_keys, kjv_labels = d["rows"].get(base, (Counter(), {}))
@@ -943,6 +1063,10 @@ class Evaluation:
             kjv_main, kjv_top, kjv_uses = self._score(kjv_keys)
             if kjv_main is None or kjv_top == kjv_uses:
                 continue        # the KJV already uses one word
+            # Numbers (six / sixteen, seven / seventeenth) are not echoes.
+            kjv_words = [w for k in kjv_labels.values() for label in k for w in label.split()]
+            if kjv_words and all(_is_number(w) or w.lower() in FUNCTION_WORDS for w in kjv_words):
+                continue
             off_main = kjv_uses - kjv_top
             keepers = defaultdict(list)     # label -> codes
             nearly = []
@@ -957,9 +1081,6 @@ class Evaluation:
                     keepers[label].append(code)
                 elif uses >= 3 and top == uses - 1:
                     nearly.append(f"{code} ({label})")
-            if not keepers:
-                quiet += 1
-                continue
             # Which KJV word is used where.
             where = defaultdict(list)
             for verse, tokens in d["found"]:
@@ -968,12 +1089,13 @@ class Evaluation:
                                  for w, refs in sorted(where.items(), key=lambda x: -len(x[1])))
             keep_text = "<br>".join(
                 f"<b>{_esc(label)}</b> <span class='sig'>{_esc(self.book.sigla(codes))}</span>"
-                for label, codes in sorted(keepers.items(), key=lambda x: -len(x[1])))
+                for label, codes in sorted(keepers.items(), key=lambda x: -len(x[1]))) or "none"
             n_keep = sum(len(c) for c in keepers.values())
             note = notes.get(d["num"], "")
-            num_cell = _esc(d["num"]) + (f"<br><span class='warn'>{_esc(note)}</span>" if note else "")
+            num_cell = (_esc(self.lexicon.describe(d["num"]))
+                        + (f"<br><span class='warn'>{_esc(note)}</span>" if note else ""))
             order = (-off_main, -len(d["found"]), -n_keep, d["num"])
-            rows.append((order, [
+            rows.append((order, n_keep, [
                 num_cell, str(len(d["found"])), str(off_main), kjv_text, keep_text,
                 _esc(", ".join(nearly)) or "-"]))
             self.echo_list.append((order, {
@@ -981,8 +1103,16 @@ class Evaluation:
                 "kjv": {w: refs for w, refs in where.items()},
                 "keep_one_word": {label: sorted(codes) for label, codes in keepers.items()},
                 "all_but_once": nearly, "note": note}))
+            # For the Top findings page.
+            self.echo_rows.append({
+                "num": d["num"], "uses": len(d["found"]), "off": off_main, "keep": n_keep,
+                "note": note, "kjv": where,
+                "chapters": len({v.chapter for v, _ in d["found"]}),
+                "keepers": {label: codes for label, codes in keepers.items()}})
         rows.sort(key=lambda r: r[0])
         self.echo_list = [e for _, e in sorted(self.echo_list, key=lambda e: e[0])]
+        lost = [r[2] for r in rows if r[1] == 0]
+        kept = [r[2] for r in rows if r[1] > 0]
         intro = (
             "<p>Hebrew or Greek words (Strong's numbers) used at least twice in the range where"
             " the KJV uses more than one English word, so a reader of the KJV does not see"
@@ -994,15 +1124,22 @@ class Evaluation:
             " Rows are sorted by the third column, the number of uses where the KJV leaves"
             " its main word. A note marks a number that may stand for two Hebrew words"
             " (strongs_notes in evaluate_groups.json). A"
-            " new translation can use this list to keep the echoes the original makes.</p>")
+            " new translation can use this list to keep the echoes the original makes.</p>"
+            "<p>The first table holds the echoes <b>every</b> translation loses (no one keeps"
+            " one word throughout): chayil in Ruth, Boaz's “wealth” (2:1), Ruth the “virtuous”"
+            " woman (3:11) and “do worthily” (4:11). These matter most, since no translation"
+            " shows the reader the link. The second table holds those at least one translation"
+            " keeps.</p>")
         if not rows:
             return intro + "<p class='none'>None in this range.</p>"
-        note = (f"<p class='sub'>{quiet} more word(s) where the KJV varies and no translation"
-                " keeps one word throughout are not listed.</p>") if quiet else ""
-        return intro + note + self._table(
-            ["Strong's", "Uses", "KJV off its main word", "KJV words and where",
-             "Keep one word", "All but once"],
-            [r[1] for r in rows])
+        headers = ["Strong's", "Uses", "KJV off its main word", "KJV words and where",
+                   "Keep one word", "All but once"]
+        out = intro
+        out += f"<h4>Lost by every translation ({len(lost)})</h4>"
+        out += self._table(headers, lost) if lost else "<p class='none'>None.</p>"
+        out += f"<h4>Kept by at least one translation ({len(kept)})</h4>"
+        out += self._table(headers, kept) if kept else "<p class='none'>None.</p>"
+        return out
 
     # --------------------------------------------- 2. false echoes
 
@@ -1082,6 +1219,10 @@ class Evaluation:
             smallest = min(len(occ) for _, occ in groups)
             rows.append(((-len(apart), -smallest, word), [
                 f"<b>{_esc(word)}</b>", cells, apart_text or "(none)"]))
+            self._top("false", (-len(apart), -smallest, word),
+                      f"KJV <b>{_esc(word)}</b> for " + cells.replace("<br>", "; ")
+                      + (f". Kept apart by {_esc(self.book.sigla([c for c, _ in apart]))}"
+                         if apart else ". No translation keeps them apart"))
         rows.sort(key=lambda r: r[0])
         intro = (
             "<p>One English word in the KJV for two or more different Hebrew or Greek words"
@@ -1143,10 +1284,17 @@ class Evaluation:
             chapters = len({v.chapter for v, _ in d["found"]})
             name = _esc(self.lexicon.describe(d["num"]) if self.lexicon.found else d["num"])
             if len(splitters) >= self.s["kept_echo_min_splitters"]:
+                self._top("kept", (0, -len(splitters), -len(d["found"])),
+                          f"{name}: KJV <b>{_esc(kjv_word)}</b> every time"
+                          f" ({_esc(self._refs(d['found']))}); {len(splitters)} translations split it")
                 split_rows.append(((-len(splitters), -len(d["found"]), d["num"]), [
                     name, str(len(d["found"])), f"<b>{_esc(kjv_word)}</b>",
                     _esc(self._refs(d["found"])), str(len(splitters)), "<br>".join(splitters)]))
             else:
+                if chapters > 1:
+                    self._top("kept", (1, -chapters, -len(d["found"])),
+                              f"{name}: KJV <b>{_esc(kjv_word)}</b> every time"
+                              f" ({_esc(self._refs(d['found']))}); kept by (almost) everyone")
                 kept_rows.append(((-chapters, -len(d["found"]), d["num"]), [
                     name, str(len(d["found"])), f"<b>{_esc(kjv_word)}</b>",
                     _esc(self._refs(d["found"])),
@@ -1628,11 +1776,20 @@ class Evaluation:
 
     def _kjv_words(self, uses):
         """The KJV words used over (verse, tokens), with where:
-        'return 1:7, 1:8; restorer 4:15'."""
+        'return 1:7, 1:8; restorer 4:15'. Each word shows at most max_refs
+        references, then how many more ("and 240 more")."""
         where = defaultdict(list)
         for verse, tokens in uses:
             where[self._rendering(verse, self.book.base, tokens)[1]].append(verse.ref)
-        return "; ".join(f"<b>{_esc(w)}</b> {_esc(', '.join(refs))}"
+        limit = self.s["max_refs"]
+
+        def refs_text(refs):
+            text = ", ".join(refs[:limit])
+            if len(refs) > limit:
+                text += f" and {len(refs) - limit} more"
+            return text
+
+        return "; ".join(f"<b>{_esc(w)}</b> {_esc(refs_text(refs))}"
                          for w, refs in sorted(where.items(), key=lambda x: -len(x[1])))
 
     def _keepers(self, uses):
@@ -1689,6 +1846,14 @@ class Evaluation:
         self._root_uses_cache = (by_root, missed)
         return self._root_uses_cache
 
+    def _unconfirmed(self, root_id):
+        """A warning when a root family rests only on Strong's derivations
+        (no BDB root confirms it), or ''."""
+        if "medium" in self.echo_db.family_confidence(root_id) and \
+                "high" not in self.echo_db.family_confidence(root_id):
+            return "<br><span class='warn'>root link from Strong's only, unconfirmed</span>"
+        return ""
+
     def _skip_echo_section(self):
         """An explanation when sections 10 to 13 have nothing to read, or ''."""
         if not self.echo_db.found:
@@ -1708,9 +1873,14 @@ class Evaluation:
             return skip
         by_root, missed = self._root_uses()
         heads = {r["root_id"]: r for r in self.echo_db.rows(
-            "SELECT root_id, root_headword, method, confidence FROM roots WHERE strongs = root_id"
+            "SELECT * FROM roots WHERE strongs = root_id"
             " OR strongs IN (SELECT DISTINCT strongs FROM root_uses WHERE book_name = ?)",
             (self.book.name,))}
+        # Families too common to notice as an echo (ben and bat, son and
+        # daughter; asah, make) are left out. Schema 1 files have no uses
+        # column, so nothing is left out for them.
+        too_common = {rid for rid, r in heads.items()
+                      if (r.get("uses") or 0) > self.s["root_echo_max_family_uses"]}
         # The key words of each chapter in the range (section 11) are
         # followed through the whole range here, wherever they come back.
         key_of = defaultdict(list)      # root_id -> ["ch. 1", ...]
@@ -1727,6 +1897,8 @@ class Evaluation:
             numbers = sorted({n for _v, _t, n in found}, key=lambda x: int(x[1:]))
             chapters = {v.chapter for v, _t, _n in found}
             is_key = root_id in key_of and len(chapters) > 1
+            if root_id in too_common:
+                continue
             if len(found) < self.s["root_echo_min_uses"] or (len(numbers) < 2 and not is_key):
                 continue
             uses = [(v, t) for v, t, _n in found]
@@ -1740,9 +1912,16 @@ class Evaluation:
             glosses = ", ".join(f"{n} {self.lexicon.describe(n).split(' ', 1)[-1]}" for n in numbers)
             root_cell = (f"<b>{_esc(head.get('root_headword') or root_id)}</b>"
                          f"<br><span class='sub'>{_esc(glosses)}</span>"
-                         f"<br><span class='sig'>{_esc(head.get('confidence', ''))}</span>"
+                         + self._unconfirmed(root_id)
                          + (f"<br><span class='warn'>key word of {_esc(', '.join(dict.fromkeys(key_of[root_id])))}"
                             "</span>" if root_id in key_of else ""))
+            kjv_words = Counter(self._rendering(v, self.book.base, t)[1] for v, t in uses)
+            self._top("roots", (-(kjv_uses - kjv_top), -len(found)),
+                      f"<b>{_esc(head.get('root_headword') or root_id)}</b> ({_esc(', '.join(numbers))}),"
+                      f" {len(found)} uses: KJV "
+                      + _esc(", ".join(f"{w} \u00d7{n}" for w, n in kjv_words.most_common(6)))
+                      + (f". One word: {_esc('; '.join(f'{l} ({self.book.sigla(c)})' for l, c in keepers.items()))}"
+                         if keepers else ". No translation keeps one word"))
             rows.append(((-(kjv_uses - kjv_top), -len(found)), [
                 root_cell, str(len(found)), f"{kjv_top} of {kjv_uses}",
                 self._kjv_words(uses), self._keeper_text(keepers)]))
@@ -1757,8 +1936,13 @@ class Evaluation:
             " (sharing a stem) for every use. It also follows each chapter's key word (section"
             " 11) through the whole range, since a key word that comes back in another chapter"
             " is an echo too: shuv, “return”, in Ruth 1 and the “restorer” of 4:15. Names are"
-            " left out. The root families come from echoes.db: BDB's"
-            " roots (confidence high) and the Strong's derivations (medium). "
+            " left out, and so are families used more than"
+            f" {self.s['root_echo_max_family_uses']:,} times in the Hebrew Bible (son and"
+            " daughter, make), which are too common to be heard as an echo. Each English word"
+            f" shows at most {self.s['max_refs']} references. The root families come from echoes.db: BDB's"
+            " roots, checked so that a word only joins a root whose consonants it has, and the"
+            " Strong's derivations, leaving out guesses (“perhaps”, “in the sense of”). A family"
+            " that only the Strong's derivations join is marked unconfirmed. "
             + self.echo_db.source_line() + "</p>")
         if missed:
             intro += (f"<p class='sub'>{missed} Hebrew word(s) of the range could not be placed on"
@@ -1805,9 +1989,16 @@ class Evaluation:
                     if counted:
                         others.append(n / counted)
             mean = f"{sum(others) / len(others):.0%}" if others else "-"
+            if k["scope"] == "chapter" and k["rank"] == 1:
+                kjv_words = Counter(self._rendering(v, self.book.base, t)[1] for v, t in uses)
+                self._top("leitwort", (k["chapter"],),
+                          f"{_esc(where)}: <b>{_esc(k['root_headword'] or '')}</b> {k['count']} times"
+                          f" ({k['expected']:.1f} expected); KJV "
+                          + _esc(", ".join(f"{w} \u00d7{n}" for w, n in kjv_words.most_common(5))))
             rows.append([
                 _esc(where), str(k["rank"]),
-                f"<b>{_esc(k['root_headword'] or '')}</b> <span class='sub'>{_esc(k['strongs'])}</span>",
+                f"<b>{_esc(k['root_headword'] or '')}</b> <span class='sub'>{_esc(k['strongs'])}</span>"
+                + self._unconfirmed(k["root_id"]),
                 f"{k['count']} <span class='sub'>({k['expected']:.1f})</span>",
                 f"{k['score']:.0f}",
                 self._kjv_words(uses) or _esc(k["places"] or ""),
@@ -1904,6 +2095,16 @@ class Evaluation:
             kjv = self.book.base
             kjv_cell = ("same" if kjv in keep else "partly" if kjv in part
                         else "differs" if kjv in compared else "-")
+            first_other = other_cells[0] if other_cells else ""
+            # Genealogies ("Ram begat Amminadab") score high but say little,
+            # so they are kept off the Top findings page.
+            if "H3205" not in numbers:
+                # Phrases the cross-references confirm come first.
+                # Words in a row (runs) before the looser pairs.
+                self._top("phrases", (0 if known else 1, f["kind"] != "run", -f["score"]),
+                          f"{_esc(here.ref)} <i>{_esc(here_label)}</i> = {first_other}"
+                          f" <span class='sub'>({_esc(f['gloss'] or '')}; {len(others)} other"
+                          f" place(s); KJV {kjv_cell})</span>")
             rows.append([
                 f"<b>{_esc(f['hebrew'] or '')}</b><br><span class='sub'>{_esc(f['strongs'])};"
                 f" {_esc(f['gloss'] or '')}; {_esc(f['kind'])}</span>",
@@ -1953,11 +2154,17 @@ class Evaluation:
 
         rows = []
         for f in found:
-            where = f"{f['eng_chapter']}:{f['eng_verse']}"
-            if (f["eng_chapter_b"], f["eng_verse_b"]) != (f["eng_chapter"], f["eng_verse"]):
-                where += f" and {f['eng_chapter_b']}:{f['eng_verse_b']}"
+            # One row per pair of words; places lists every place they meet
+            # (echoes.db schema 3), the first columns describe the best one.
+            where = f.get("places") or f"{f['eng_chapter']}:{f['eng_verse']}"
+            word_a = kjv(f["eng_chapter"], f["eng_verse"], f["strongs"])
+            word_b = kjv(f["eng_chapter_b"], f["eng_verse_b"], f["strongs_b"])
+            self._top("sound", (-f["score"],),
+                      f"{_esc(where)} <b>{_esc(f['hebrew'])}</b> / <b>{_esc(f['hebrew_b'])}</b>"
+                      f" <span class='sub'>({_esc(f['kind'])}; KJV {_esc(word_a)} /"
+                      f" {_esc(word_b)})</span>")
             rows.append([
-                _esc(f["kind"]), _esc(where),
+                _esc(f["kind"]), _esc(where).replace("; ", "<br>"),
                 f"<b>{_esc(f['hebrew'])}</b> / <b>{_esc(f['hebrew_b'])}</b>"
                 f"<br><span class='sub'>{_esc(f['strongs'])} / {_esc(f['strongs_b'])}</span>",
                 _esc(f["consonants"] or ""),
@@ -1970,7 +2177,9 @@ class Evaluation:
             " “dealt bitterly”). English cannot keep most of these, but a translator may want"
             " a footnote, and a reader may want to know the play is there. Consonants are"
             " compared without vowels; letters that sound alike (aleph and ayin, kaph and"
-            " qoph) count as close. The score falls with the distance in verses. Rows marked"
+            " qoph) count as close. The score falls with the distance in verses (for a name,"
+            " much less, since the meaning matters more). The same two words meeting again"
+            " make one row, with every place listed. Rows marked"
             " rejected in echoes.db are left out; at most"
             f" {self.s['sound_play']} rows with a score of {self.s['sound_play_min_score']} or"
             " more are listed. " + self.echo_db.source_line() + "</p>")
@@ -1978,6 +2187,95 @@ class Evaluation:
             return intro + "<p class='none'>None in this range.</p>"
         return intro + self._table(
             ["Kind", "Where", "Hebrew", "Consonants", "KJV", "Score", "Review"], rows)
+
+    # ------------------------------------------------- 0. top findings
+
+    def _top_echoes(self):
+        """The hidden echoes for the Top findings page: two lists, those
+        every translation loses and those some keep.
+
+        Sorting by uses off the KJV's main word puts man / husband and
+        said first. A reader notices a rare word coming back, and an echo is
+        a word that comes back, so only words used at most
+        top_echo_max_uses times in the Hebrew Bible are taken (counts from
+        echoes.db), and they are sorted by how many chapters they span
+        (chayil in Ruth 2, 3 and 4) and then by how rare they are. Without
+        echoes.db the rows keep the section's order.
+        """
+        counts = self.echo_db.strongs_uses() if self.echo_db.found else {}
+
+        def usable(r):
+            if not counts:
+                return True
+            used = counts.get(r["num"], 0)
+            # echoes.db counts content words only: a number it hardly knows
+            # is mostly a small word (after, very).
+            return max(r["uses"], 10) <= used <= self.s["top_echo_max_uses"]
+
+        def order(r):
+            return (-r["chapters"], counts.get(r["num"], 0)) if counts else (-r["off"],)
+
+        def line(r):
+            kjv = "; ".join(f"{w} {', '.join(refs[:4])}" + (" ..." if len(refs) > 4 else "")
+                            for w, refs in sorted(r["kjv"].items(), key=lambda x: -len(x[1])))
+            keep = ("" if not r["keepers"] else "; kept by " + "; ".join(
+                f"{label} ({self.book.sigla(codes)})" for label, codes in r["keepers"].items()))
+            note = f" <span class='warn'>{_esc(r['note'])}</span>" if r["note"] else ""
+            return (f"{_esc(self.lexicon.describe(r['num']))}, {r['uses']} uses: KJV"
+                    f" {_esc(kjv)}{_esc(keep)}{note}")
+
+        rows = sorted((r for r in self.echo_rows if usable(r)), key=order)
+        limit = self.s["top_findings_echoes"]
+        lost = [line(r) for r in rows if not r["keepers"]][:limit]
+        kept = [line(r) for r in rows if r["keepers"]][:limit]
+        return lost, kept
+
+    def top_findings(self):
+        """0. One page with the best few rows of each section, to take into
+        the translation workbench. Built after the other sections."""
+        n = self.s["top_findings"]
+        lost, kept_echoes = self._top_echoes()
+        parts = [
+            ("echoes", "Hidden echoes every translation loses", lost),
+            ("echoes", "Hidden echoes some translations keep", kept_echoes),
+            ("false", "False echoes (one KJV word, different Hebrew words)", None),
+            ("roots", "Root echoes", None),
+            ("leitwort", "Key word of each chapter", None),
+            ("kept", "Echoes the KJV keeps", None),
+            ("phrases", "Phrases shared with other books", None),
+            ("sound", "Sound play and name play", None),
+            ("outvoted", "Sense changes where the KJV is outvoted", None),
+        ]
+        blocks = []
+        for anchor, heading, lines in parts:
+            if lines is None:
+                found = self.top_rows.get(anchor, [])
+                # Each phrase or play is listed once per line text, and a
+                # phrase once per verse (the first word of its line).
+                lines = list(dict.fromkeys(line for _key, line in sorted(found, key=lambda x: x[0])))
+                if anchor == "phrases":
+                    by_verse = {}
+                    for line in lines:
+                        by_verse.setdefault(line.split(" ", 1)[0], line)
+                    lines = list(by_verse.values())
+            if not lines:
+                continue
+            limit = len(lines) if anchor in ("leitwort", "echoes") else n
+            items = "".join(f"<li>{line}</li>" for line in lines[:limit])
+            blocks.append(f"<h4><a href='#{anchor}'>{_esc(heading)}</a></h4><ul>{items}</ul>")
+        intro = (
+            f"<p>The best {n} rows of each section, to take into the translation workbench."
+            f" Hidden echoes get two lists of up to {self.s['top_findings_echoes']}: those every"
+            " translation loses and those some keep. Only words used at most"
+            f" {self.s['top_echo_max_uses']} times in the Hebrew Bible are taken (a reader"
+            " notices a rare word coming back), sorted by how many chapters the echo spans,"
+            " then by rarity. Every chapter's top key word is shown. The other lists keep their"
+            " section's order, except that phrases confirmed by a cross-reference come first (runs"
+            " of words before looser pairs) and"
+            " genealogies (“Ram begat Amminadab”) are left off."
+            " Follow a heading to"
+            " the full section.</p>")
+        return intro + ("\n".join(blocks) if blocks else "<p class='none'>Nothing found.</p>")
 
     def html(self):
         book = self.book
@@ -2001,6 +2299,8 @@ class Evaluation:
                 ("phrases", "12. Phrases shared with other books", self.shared_phrases()),
                 ("sound", "13. Sound play and name play (candidates)", self.sound_play()),
             ]
+        # The Top findings page goes first, built from the rows above.
+        sections.insert(0, ("top", "0. Top findings", self.top_findings()))
         title = f"{book.title()}: evaluation"
         groups = (f"Base text {_esc(book.base)}; level {book.level} (1 meaning, 2 grammar, 3 style)."
                   f"<br>Literal: {_esc(' '.join(self.literal)) or '(none)'}."
