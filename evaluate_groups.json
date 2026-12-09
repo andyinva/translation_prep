@@ -1,0 +1,40 @@
+{
+  "_notes": [
+    "Settings for evaluate.py. Edit the code lists and numbers freely.",
+    "literal: translations that follow the Hebrew or Greek word for word.",
+    "greek: translations made from the Greek Septuagint (Old Testament).",
+    "latin: translations made from the Latin Vulgate.",
+    "Every other included translation with text in the book counts as readable.",
+    "kjv_kept_below: a place is listed as outvoted when fewer than this share of the compared translations keep the KJV's meaning (0.333 = a third).",
+    "literal_min: how many literal translations must share a reading for it to count as a literal break.",
+    "literal_max_others: how many readable translations may share it as well.",
+    "greek_latin_min / greek_latin_max_others: how many of the Greek and Latin translations must share a reading in the text-base section, and how many others may.",
+    "key_word_min_count: a Strong's number must occur at least this often in the book to be a key word.",
+    "key_words: how many key words to list, most disputed first.",
+    "strongs_notes: a note shown with a Strong's number in the hidden echoes, for example when one number covers two Hebrew words that are spelled alike."
+  ],
+  "literal": [
+    "YLT",
+    "SLT",
+    "LIT",
+    "ROT",
+    "JPS"
+  ],
+  "greek": [
+    "BST"
+  ],
+  "latin": [
+    "DRC",
+    "CPD"
+  ],
+  "kjv_kept_below": 0.333,
+  "literal_min": 3,
+  "literal_max_others": 1,
+  "greek_latin_min": 2,
+  "greek_latin_max_others": 1,
+  "key_word_min_count": 3,
+  "key_words": 40,
+  "strongs_notes": {
+    "H6030": "Homograph? Strong's puts 'answer' and Ruth 1:21 'testified against' under one number; 1:21 may be the root 'to humble, afflict' (H6031). See the text-base section."
+  }
+}
