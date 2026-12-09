@@ -75,7 +75,8 @@ only, and opens the database read-only.
     python3 evaluate.py --book Ruth
     python3 evaluate.py --book Genesis --chapters 1-11
 
-This writes `output/<Book>_evaluation.html` with seven sections:
+This writes `output/<Book>_evaluation.html` with nine sections, and four
+more (10 to 13) when scripture_motifs_v2's `echoes.db` is found:
 
 1. **Hidden echoes**: Hebrew or Greek words (Strong's numbers) used at least
    twice where the KJV varies its English, with the translations that keep
@@ -90,7 +91,22 @@ This writes `output/<Book>_evaluation.html` with seven sections:
    `strongs_notes` in the settings marks a number that may stand for two
    Hebrew words (H6030 answer / Ruth 1:21 "testified against"). The list is
    also written as `output/<Book>_echoes.json` for other tools.
-2. **Where the KJV is outvoted**: places where fewer than a third of the
+2. **False echoes**: one KJV word for two or more different Hebrew or
+   Greek words, so a KJV reader thinks they are the same word. In Ruth,
+   "kinsman" is moda' (H4129, from "know") in 2:1 and go'el (H1350) from
+   2:20 on; YLT and ROT say "acquaintance" in 2:1. For each case the
+   translations that keep the words apart are listed with the words they
+   use. Names, small words and numbers that the Strong's lexicon links as
+   forms of one word (go'el H1350 and ge'ullah H1353) are left out. The
+   lexicon is `data/lexicon/strongs.csv` in scripture_motifs_v2, read only
+   (`strongs_lexicon` in the settings); without it the section still works
+   but does not join related numbers.
+3. **Echoes the KJV keeps and others break**: words used at least twice
+   that the KJV renders with one English word every time. The first table
+   lists those that other translations split; a closed list holds those
+   almost everyone keeps, such as H7387 "empty" (1:21 "brought me home
+   again empty", 3:17 "Go not empty unto thy mother in law").
+4. **Where the KJV is outvoted**: places where fewer than a third of the
    translations compared in the verse keep the KJV's meaning, with the main
    readings of the others and who keeps the KJV. They are split into
    **sense changes** (words added, dropped or restructured: Surely] Nay but,
@@ -98,14 +114,14 @@ This writes `output/<Book>_evaluation.html` with seven sections:
    one other word, everything else the same: corn] grain, tarry] wait),
    which are listed closed. The split is a word count, so "floor] threshing
    floor" still counts as a sense change.
-3. **Where the literal translations break away**: readings shared by at
+5. **Where the literal translations break away**: readings shared by at
    least 3 literal translations and at most 1 readable one (the Greek and
    Latin translations may share them too), ranked by how often the same
    change comes back. Only changes to a word with its own Strong's number
    are kept (not small words, or words such as why and then), and readings
    with more old words than the KJV ("Why] Wherefore") are left out as
    style.
-4. **Key word rendering consistency**: Strong's numbers from bibles.db
+6. **Key word rendering consistency**: Strong's numbers from bibles.db
    (`verse_strongs`) are placed on the KJV words (99.8% in Ruth, nearly 100%
    in Genesis). verse_strongs names only the last word of a phrase, so a
    number on a particle or on "law" is widened to the whole phrase ("sat
@@ -116,31 +132,67 @@ This writes `output/<Book>_evaluation.html` with seven sections:
    counted). Words are ranked by how much the translations disagree, so
    go'el (H1350) comes before "said". The KJV row shows the KJV's own words.
    Names, God and Lord are left out.
-5. **Translation profiles**: agreement with the KJV, readings per level,
+7. **Translation profiles**: agreement with the KJV, readings per level,
    words left out and added, solo readings (no one outside its own family
    shares them), which group it shares readings with, its closest
    translations, the changes it makes again and again, and examples.
    Translations of one family with identical numbers (NHE = NHJ = NHM) are
    shown once. These are facts; deciding which habits to follow or avoid is
    left to you.
-6. **Text-base differences**: readings where the Greek (BST) and at least
+8. **Text-base differences**: readings where the Greek (BST) and at least
    one Latin translation (DRC, CPD) agree, with at most 1 other translation
    (Ruth 1:21 "testified against me] humbled", probably the same Hebrew
    consonants read as "humbled me"). Readings of the two Latin translations
    alone are listed closed below, since they are relatives of one source.
-7. **Alignment artifacts**: readings the comparison probably cut in the
+9. **Alignment artifacts**: readings the comparison probably cut in the
    wrong place: extra content words across KJV punctuation ("but] goodbye
    but" in 1:14), a sentence start inside a reading that the KJV words do
    not have ("why] handed Why" in 1:21), or KJV words that run across the
    end of a sentence ("wroughtest thou? blessed" in 2:19). The counts per
    translation and the first 30 rows are shown; the rest are closed. These
    are pointers for checking, not proof.
+10. **Root echoes**: Hebrew root families (a verb and the nouns made from
+    it) used under two or more Strong's numbers where the KJV changes its
+    English word, with the translations that keep one English word: go'el
+    and ge'ullah (kinsman, redeem, right, redeeming; 21 uses in Ruth), yalad
+    and its nouns. Each chapter's key word (section 11) is also followed
+    through the whole range: shuv "return" is used 15 times, from Ruth 1 to
+    "a restorer of thy life" in 4:15, and only SLT keeps one word for it
+    ("turn back"). Names are left out.
+11. **Hebrew key words of each chapter**: the roots a chapter (and the
+    book) uses far more often than the Hebrew Bible as a whole (Buber's
+    *Leitwort*), with the count, the count expected and a log-likelihood
+    score, and whether the KJV and the others keep one English word for
+    them. Shuv tops Ruth 1 (12 uses, 1 expected); the KJV uses return, turn
+    again, gone back, home again.
+12. **Phrases shared with other books**: rare runs of Hebrew words (or two
+    rare words, often names, close together) that this range shares with
+    other books, marked where the cross-references already link the two
+    verses, and whether each translation uses the same English at both
+    ends. Ruth 3:9 "spread therefore thy skirt" and Ezekiel 16:8 "I spread
+    my skirt over thee" (and the cherubim's "wings"), Rachel and Leah in
+    4:11 and Genesis 29 to 31, Perez and Tamar in 4:12, Genesis 38 and
+    1 Chronicles 2:4.
+13. **Sound play and name play**: candidates only, for a footnote: Mara and
+    "dealt very bitterly" (1:20), nakar and nokriyah, "take knowledge of
+    me, seeing I am a stranger" (2:10), Bethlehem ("house of bread") and
+    "bread" (1:2, 1:6).
+
+Sections 10 to 13 read `../scripture_motifs_v2/data/echoes.db` (built
+there with `python build_echoes.py`; its tables are described in that
+project's `ECHOES_SCHEMA.md`). Only the database is read, not that
+project's code. When the file is not there the sections are left out, and
+when it was built for other books they say how to build it for this one.
 
 The groups and thresholds are in `evaluate_groups.json`, which you can
 edit: `literal` (YLT SLT LIT ROT JPS), `greek` (BST), `latin` (DRC CPD),
 `kjv_kept_below` (0.333), `literal_min`, `literal_max_others`,
 `greek_latin_min`, `greek_latin_max_others`, `key_word_min_count`,
-`key_words` and `strongs_notes`. Every other translation with text in the book counts as
+`key_words`, `strongs_notes`, `strongs_lexicon`,
+`kept_echo_min_splitters`, and for sections 10 to 13 `echoes_db`,
+`root_echo_min_uses`, `root_echoes`, `hebrew_key_words`, `shared_phrases`,
+`shared_phrases_per_verse`, `shared_phrase_min_score`,
+`shared_phrase_places`, `sound_play` and `sound_play_min_score`. Every other translation with text in the book counts as
 readable. Options: `--level 2` counts grammar changes too,
 `--groups other.json`, `--db other.db`, `--out file.html`. The report reads
 translation_prep.db and, for which translations have text and for Strong's
