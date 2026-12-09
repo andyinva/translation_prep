@@ -681,6 +681,10 @@ class Evaluation:
         self.lexicon = Lexicon(settings.get("strongs_lexicon", ""))
         self.echo_db = EchoData(settings.get("echoes_db"))
         self.top_rows = {}         # section id -> rows for the Top findings page
+        # For the JSON export: the Strong's numbers on the Top findings
+        # lists, and the root echoes of section 10.
+        self.top_echo_nums = {"lost": [], "kept": []}
+        self.root_echo_list = []
         self._other_books = {}     # (book name, chapter) -> Book, for section 12
 
     # ---------------------------------------------------------------- helpers
@@ -1902,6 +1906,12 @@ class Evaluation:
             if len(found) < self.s["root_echo_min_uses"] or (len(numbers) < 2 and not is_key):
                 continue
             uses = [(v, t) for v, t, _n in found]
+            # Numbers (two / second / both) are not echoes, as in section 1;
+            # a family counts as numbers when most of its KJV words are.
+            kjv_all = [w for v, t in uses for w in self._rendering(v, self.book.base, t)[1].split()
+                       if w.lower() not in FUNCTION_WORDS]
+            if kjv_all and sum(_is_number(w) for w in kjv_all) * 3 >= len(kjv_all) * 2:
+                continue
             keepers, (kjv_top, kjv_uses) = self._keepers(uses)
             if kjv_uses and kjv_top == kjv_uses:
                 continue        # the KJV keeps one English word already
@@ -1916,6 +1926,16 @@ class Evaluation:
                          + (f"<br><span class='warn'>key word of {_esc(', '.join(dict.fromkeys(key_of[root_id])))}"
                             "</span>" if root_id in key_of else ""))
             kjv_words = Counter(self._rendering(v, self.book.base, t)[1] for v, t in uses)
+            where = defaultdict(list)
+            for v, t in uses:
+                where[self._rendering(v, self.book.base, t)[1]].append(v.ref)
+            self.root_echo_list.append({
+                "root": head.get("root_headword") or root_id, "root_id": root_id,
+                "strongs": numbers, "uses": len(found), "kjv_off_main": kjv_uses - kjv_top,
+                "kjv": dict(where),
+                "keep_one_word": {label: sorted(codes) for label, codes in keepers.items()},
+                "key_word_of": list(dict.fromkeys(key_of.get(root_id, []))),
+                "confirmed": not self._unconfirmed(root_id)})
             self._top("roots", (-(kjv_uses - kjv_top), -len(found)),
                       f"<b>{_esc(head.get('root_headword') or root_id)}</b> ({_esc(', '.join(numbers))}),"
                       f" {len(found)} uses: KJV "
@@ -2226,9 +2246,11 @@ class Evaluation:
 
         rows = sorted((r for r in self.echo_rows if usable(r)), key=order)
         limit = self.s["top_findings_echoes"]
-        lost = [line(r) for r in rows if not r["keepers"]][:limit]
-        kept = [line(r) for r in rows if r["keepers"]][:limit]
-        return lost, kept
+        lost_rows = [r for r in rows if not r["keepers"]][:limit]
+        kept_rows = [r for r in rows if r["keepers"]][:limit]
+        self.top_echo_nums = {"lost": [r["num"] for r in lost_rows],
+                              "kept": [r["num"] for r in kept_rows]}
+        return [line(r) for r in lost_rows], [line(r) for r in kept_rows]
 
     def top_findings(self):
         """0. One page with the best few rows of each section, to take into
@@ -2373,7 +2395,11 @@ def main():
     echoes_path = out.with_name(out.name.replace("_evaluation.html", "") + "_echoes.json")
     echoes_path.write_text(json.dumps({
         "book": book.title(), "base": book.base, "level": book.level,
-        "built_from": str(book.db_path), "echoes": evaluation.echo_list},
+        "built_from": str(book.db_path), "echoes": evaluation.echo_list,
+        # The two hidden echo lists of the Top findings page (Strong's
+        # numbers), and the root echoes of section 10 (from echoes.db).
+        "top_echoes": evaluation.top_echo_nums,
+        "root_echoes": sorted(evaluation.root_echo_list, key=lambda r: -r["kjv_off_main"])},
         indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"{book.title()}: {len(book.verses):,} verses, {len(book.translations) - 1} translations"
           f" besides {book.base}")
